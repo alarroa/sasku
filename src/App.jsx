@@ -8,7 +8,15 @@ function App() {
 
   // No game state yet — a networked session is (re)connecting after a refresh
   if (!game.gameState) {
-    const label = game.status === 'reconnecting' ? et.lobby.reconnecting : et.lobby.connecting
+    const labels = {
+      reconnecting: et.lobby.reconnecting,
+      linking: et.lobby.linking,
+      servererror: et.lobby.serverError,
+      p2pfailed: et.lobby.p2pFailed,
+      hostaway: et.lobby.hostAway,
+      notfound: et.lobby.notFound
+    }
+    const label = labels[game.status] || et.lobby.connecting
     return (
       <div className="app">
         <div className="connecting-screen">

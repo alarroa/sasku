@@ -138,6 +138,10 @@ export default function GameBoard({
       case 'reconnecting': return et.lobby.reconnecting;
       case 'error': return et.lobby.connectionError;
       case 'notfound': return et.lobby.notFound;
+      case 'linking': return et.lobby.linking;
+      case 'servererror': return et.lobby.serverError;
+      case 'p2pfailed': return et.lobby.p2pFailed;
+      case 'hostaway': return et.lobby.hostAway;
       case 'full': return et.lobby.roomFull;
       case 'disconnected': return et.lobby.disconnected;
       default: return null;
