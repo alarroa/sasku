@@ -287,6 +287,8 @@
 
 .connection-toast.error,
 .connection-toast.notfound,
+.connection-toast.servererror,
+.connection-toast.p2pfailed,
 .connection-toast.full,
 .connection-toast.disconnected {
     background: #b23b3b;
@@ -1304,6 +1306,7 @@
     opacity: 0.85;
 }
 
-.connection-toast.reconnecting {
+.connection-toast.reconnecting,
+.connection-toast.hostaway {
     background: var(--gold-dim);
 }

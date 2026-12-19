@@ -38,6 +38,36 @@ const SEAT_ORDER = [2, 1, 3];
 // How long a seat is held for a disconnected human before an AI takes over.
 const DISCONNECT_GRACE_MS = 45000;
 
+// WebRTC servers. Phones on the same Wi-Fi often cannot reach each other
+// directly (client isolation, no NAT hairpinning), so a TURN relay is needed.
+// PeerJS's own free TURN is unreliable; a proper one can be configured at
+// build time with VITE_TURN_URLS (comma separated), VITE_TURN_USERNAME and
+// VITE_TURN_CREDENTIAL.
+function buildIceServers() {
+  const env = import.meta.env || {};
+  const servers = [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    { urls: 'stun:stun.cloudflare.com:3478' }
+  ];
+  const turnUrls = (env.VITE_TURN_URLS || '').split(',').map(u => u.trim()).filter(Boolean);
+  if (turnUrls.length) {
+    servers.push({ urls: turnUrls, username: env.VITE_TURN_USERNAME, credential: env.VITE_TURN_CREDENTIAL });
+  }
+  servers.push({
+    urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
+    username: 'peerjs',
+    credential: 'peerjsp'
+  });
+  return servers;
+}
+
+const PEER_OPTIONS = { config: { iceServers: buildIceServers() }, debug: 1 };
+
+const SERVER_TIMEOUT_MS = 12000;   // reaching the PeerJS broker
+const LINK_TIMEOUT_MS = 20000;     // establishing the WebRTC link to the host
+const RETRY_MS = 3000;
+const NOT_FOUND_RETRY_MS = 5000;
+
 // Modes: 'single' | 'host' | 'client'. The app boots in 'single' (or resumes a
 // saved network session). In 'single'/'host' this peer owns the game state.
 
@@ -483,14 +513,38 @@ export function usePeerGame() {
     setPlayerNames([hostName || null, null, null, null]);
 
     const normalized = normalizeCode(requestedCode);
-    const fixedCode = normalized || (resume ? normalizeCode(savedCode) : '');
-    let attempts = 0;
+    // Once a room code is known to anyone (typed by the user, resumed, or
+    // already opened once) it must never change silently — otherwise the
+    // other players keep looking for a room that no longer exists.
+    let lockedCode = normalized || (resume ? normalizeCode(savedCode) : '');
+    let opened = false;
+
+    const retryLater = (code, delay) => {
+      if (clientReconnectRef.current) clearTimeout(clientReconnectRef.current);
+      clientReconnectRef.current = setTimeout(() => {
+        clientReconnectRef.current = null;
+        if (manualLeaveRef.current) return;
+        attempt(code);
+      }, delay);
+    };
 
     const attempt = (code) => {
-      const peer = new Peer(CODE_PREFIX + code);
+      if (peerRef.current) { try { peerRef.current.destroy(); } catch { /* ignore */ } }
+      const peer = new Peer(CODE_PREFIX + code, PEER_OPTIONS);
       peerRef.current = peer;
+      const isCurrent = () => peerRef.current === peer && !manualLeaveRef.current;
+
+      // The broker never answering would otherwise leave "Ühendan..." forever.
+      const openTimer = setTimeout(() => {
+        if (!isCurrent() || peer.open) return;
+        setStatus('servererror');
+        retryLater(code, RETRY_MS);
+      }, SERVER_TIMEOUT_MS);
 
       peer.on('open', () => {
+        clearTimeout(openTimer);
+        if (!isCurrent()) return;
+        lockedCode = code;
         setRoomCode(code);
         setMySeat(0);
         setMode('host');
@@ -498,6 +552,9 @@ export function usePeerGame() {
         setSavedCode(code);
         safeSet(ROOM_CODE_KEY, code);
         safeSet(SESSION_KEY, JSON.stringify({ role: 'host', code, name: hostName }));
+
+        if (opened) return; // re-registered after a drop: keep the running game
+        opened = true;
 
         if (resume) {
           setGameState(loadSavedState(HOST_STATE_KEY) || createInitialState());
@@ -516,30 +573,38 @@ export function usePeerGame() {
       });
 
       peer.on('error', (err) => {
-        if (err && err.type === 'unavailable-id') {
-          attempts += 1;
-          try { peer.destroy(); } catch { /* ignore */ }
-          if (fixedCode && attempts <= 5) {
-            clientReconnectRef.current = setTimeout(() => attempt(fixedCode), 1500);
+        console.error('Peer error:', err && err.type, err);
+        if (!isCurrent()) return;
+        const type = err && err.type;
+        if (type === 'peer-unavailable') return; // not relevant for the host
+        clearTimeout(openTimer);
+
+        if (type === 'unavailable-id') {
+          if (lockedCode) {
+            // Our own previous registration (e.g. before a refresh) is still
+            // held by the broker for up to ~a minute. Keep waiting for it.
+            setStatus('reconnecting');
+            retryLater(lockedCode, RETRY_MS);
           } else {
-            attempt(makeRoomCode());
+            attempt(makeRoomCode()); // random code collided; nobody knows it yet
           }
           return;
         }
-        console.error('Peer error:', err);
-        setStatus('error');
+
+        // Network / server problems: keep trying with the same code.
+        setStatus(opened ? 'reconnecting' : 'servererror');
+        retryLater(lockedCode || code, RETRY_MS);
       });
 
       peer.on('disconnected', () => {
-        if (!manualLeaveRef.current && peerRef.current === peer && !peer.destroyed) {
-          try { peer.reconnect(); } catch { /* ignore */ }
-        }
+        if (!isCurrent() || peer.destroyed) return;
+        try { peer.reconnect(); } catch { /* ignore */ }
       });
 
       peer.on('connection', handleHostConnection);
     };
 
-    attempt(fixedCode || makeRoomCode());
+    attempt(lockedCode || makeRoomCode());
   }, [cleanupPeer, handleHostConnection, freeSeat, syncSeatStates, savedCode]);
 
   // ---- Client --------------------------------------------------------------
@@ -553,32 +618,59 @@ export function usePeerGame() {
     setPlayerNames([null, null, null, null]);
     const myName = typeof name === 'string' ? name.trim().slice(0, 12) : '';
     const clientId = getClientId();
+    let joinedOnce = false;
 
-    const openConnection = (isRetry) => {
-      setStatus(isRetry ? 'reconnecting' : 'connecting');
-      const peer = new Peer();
+    const openConnection = () => {
+      if (peerRef.current) { try { peerRef.current.destroy(); } catch { /* ignore */ } }
+      setStatus(joinedOnce ? 'reconnecting' : 'connecting');
+      const peer = new Peer(PEER_OPTIONS);
       peerRef.current = peer;
+      const isCurrent = () => peerRef.current === peer && !manualLeaveRef.current;
+      let linkTimer = null;
 
-      const scheduleRetry = () => {
-        if (manualLeaveRef.current) return;
+      // One retry per peer, whatever fails first. `status` (if given) is shown
+      // until the retry starts, so the player sees *why* it is retrying.
+      let retrying = false;
+      const scheduleRetry = (status, delay = RETRY_MS) => {
+        if (retrying || !isCurrent()) return;
+        retrying = true;
+        clearTimeout(openTimer);
+        clearTimeout(linkTimer);
         if (clientReconnectRef.current) clearTimeout(clientReconnectRef.current);
-        setStatus('reconnecting');
+        setStatus(status || 'reconnecting');
         clientReconnectRef.current = setTimeout(() => {
-          if (manualLeaveRef.current) return;
-          try { peer.destroy(); } catch { /* ignore */ }
-          openConnection(true);
-        }, 2500);
+          clientReconnectRef.current = null;
+          if (!isCurrent()) return;
+          openConnection();
+        }, delay);
       };
 
+      // Stage 1: reach the PeerJS broker.
+      const openTimer = setTimeout(() => {
+        if (!peer.open) scheduleRetry('servererror');
+      }, SERVER_TIMEOUT_MS);
+
       peer.on('open', () => {
+        clearTimeout(openTimer);
+        if (!isCurrent()) return;
+        // Stage 2: direct (WebRTC) link to the host.
+        if (!joinedOnce) setStatus('linking');
         const conn = peer.connect(CODE_PREFIX + code, { reliable: true, metadata: { name: myName, clientId } });
         hostConnRef.current = conn;
 
-        conn.on('open', () => setStatus('connected'));
+        linkTimer = setTimeout(() => {
+          if (!conn.open) scheduleRetry('p2pfailed');
+        }, LINK_TIMEOUT_MS);
+
+        conn.on('open', () => {
+          clearTimeout(linkTimer);
+          if (isCurrent()) setStatus('connected');
+        });
 
         conn.on('data', (data) => {
-          if (!data) return;
+          if (!data || !isCurrent()) return;
           if (data.type === 'welcome') {
+            joinedOnce = true;
             setMySeat(data.seat);
             setRoomCode(code);
             setMode('client');
@@ -591,31 +683,38 @@ export function usePeerGame() {
           } else if (data.type === 'names') {
             setPlayerNames(data.names);
           } else if (data.type === 'full') {
+            clearTimeout(linkTimer);
             setStatus('full');
             manualLeaveRef.current = true; // don't hammer a full room
           }
         });
 
-        conn.on('close', scheduleRetry);
-        conn.on('error', (err) => { console.error('Connection error:', err); scheduleRetry(); });
+        conn.on('close', () => scheduleRetry());
+        conn.on('error', (err) => {
+          console.error('Connection error:', err && err.type, err);
+          scheduleRetry(conn.open || joinedOnce ? 'reconnecting' : 'p2pfailed');
+        });
       });
 
       peer.on('error', (err) => {
-        console.error('Peer error:', err);
-        if (err && err.type === 'peer-unavailable') {
-          setStatus(modeRef.current === 'client' ? 'reconnecting' : 'notfound');
+        console.error('Peer error:', err && err.type, err);
+        const type = err && err.type;
+        if (type === 'peer-unavailable') {
+          // The broker does not know this room (wrong code, or the host's
+          // phone went to sleep). Say so instead of "Ühendan..." forever.
+          scheduleRetry(joinedOnce ? 'hostaway' : 'notfound', NOT_FOUND_RETRY_MS);
+        } else {
+          scheduleRetry(peer.open ? 'reconnecting' : 'servererror');
         }
-        scheduleRetry();
       });
 
       peer.on('disconnected', () => {
-        if (!manualLeaveRef.current && peerRef.current === peer && !peer.destroyed) {
-          try { peer.reconnect(); } catch { /* ignore */ }
-        }
+        if (!isCurrent() || peer.destroyed) return;
+        try { peer.reconnect(); } catch { /* ignore */ }
       });
     };
 
-    openConnection(false);
+    openConnection();
   }, [cleanupPeer, savedCode]);
 
   // ---- Menu / lifecycle ----------------------------------------------------
