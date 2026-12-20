@@ -22,6 +22,7 @@ function App() {
         <div className="connecting-screen">
           <div className="connecting-spinner" aria-hidden="true" />
           <p>{label}{game.roomCode ? ` — ${game.roomCode}` : ''}</p>
+          {game.statusDetail && <p className="connection-detail">{game.statusDetail}</p>}
           <button className="lobby-button" onClick={game.startSingle}>{et.lobby.leaveNetwork}</button>
         </div>
       </div>
@@ -40,6 +41,7 @@ function App() {
         heldSeats={game.heldSeats}
         playerNames={game.playerNames}
         status={game.status}
+        statusDetail={game.statusDetail}
         savedCode={game.savedCode}
         onNewGame={game.isHost ? game.resetGame : undefined}
         onCreateGame={game.createGame}
