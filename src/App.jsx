@@ -1,33 +1,53 @@
-import { useState } from 'react'
 import GameBoard from './components/GameBoard'
+import { usePeerGame } from './net/usePeerGame'
 import { et } from './i18n/et'
 import './App.css'
 
-const STORAGE_KEY = 'sasku-game-state'
-
 function App() {
-  const [resetKey, setResetKey] = useState(0)
+  const game = usePeerGame()
 
-  const handleNewGame = () => {
-    // Clear localStorage
-    try {
-      localStorage.removeItem(STORAGE_KEY)
-    } catch (error) {
-      console.error('Failed to clear game state:', error)
+  // No game state yet — a networked session is (re)connecting after a refresh
+  if (!game.gameState) {
+    const labels = {
+      reconnecting: et.lobby.reconnecting,
+      linking: et.lobby.linking,
+      servererror: et.lobby.serverError,
+      p2pfailed: et.lobby.p2pFailed,
+      hostaway: et.lobby.hostAway,
+      notfound: et.lobby.notFound
     }
-    // Force GameBoard to remount with fresh state
-    setResetKey(prev => prev + 1)
+    const label = labels[game.status] || et.lobby.connecting
+    return (
+      <div className="app">
+        <div className="connecting-screen">
+          <div className="connecting-spinner" aria-hidden="true" />
+          <p>{label}{game.roomCode ? ` — ${game.roomCode}` : ''}</p>
+          {game.statusDetail && <p className="connection-detail">{game.statusDetail}</p>}
+          <button className="lobby-button" onClick={game.startSingle}>{et.lobby.leaveNetwork}</button>
+        </div>
+      </div>
+    )
   }
 
   return (
     <div className="app">
-      <header className="app-header">
-        <button className="new-game-button" onClick={handleNewGame}>
-          {et.gameEnd.newGame}
-        </button>
-        <h1>{et.meta.title}</h1>
-      </header>
-      <GameBoard key={resetKey} />
+      <GameBoard
+        gameState={game.gameState}
+        mySeat={game.mySeat}
+        dispatch={game.dispatch}
+        mode={game.mode}
+        roomCode={game.mode === 'host' ? game.roomCode : null}
+        connectedSeats={game.connectedSeats}
+        heldSeats={game.heldSeats}
+        playerNames={game.playerNames}
+        status={game.status}
+        statusDetail={game.statusDetail}
+        savedCode={game.savedCode}
+        onNewGame={game.isHost ? game.resetGame : undefined}
+        onCreateGame={game.createGame}
+        onJoinGame={game.joinGame}
+        onLeaveNetwork={game.startSingle}
+      />
     </div>
   )
 }

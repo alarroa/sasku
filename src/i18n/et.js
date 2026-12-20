@@ -13,12 +13,10 @@ export const et = {
     diamonds: 'Ruutu'
   },
 
-  // Player names
+  // Player names — seat-based so every viewer sees the same name for the same player
   players: {
     you: 'Sina',
-    player2: 'Mängija 2',
-    partner: 'Paariline',
-    player4: 'Mängija 4'
+    seatNames: ['Mängija 1', 'Mängija 2', 'Mängija 3', 'Mängija 4']
   },
 
   // Deal choice
@@ -30,7 +28,8 @@ export const et = {
     pimeRuutuDesc: 'Ruutu trumbiks ilma kaarte nägemata (+2 punkti boonust)',
     valida: 'Anna valida',
     validaDesc: 'Vali endale kaardipakk',
-    choosePack: 'Vali kaardipakk:'
+    choosePack: 'Vali kaardipakk:',
+    packChooserTurn: (name) => `${name} valib pakki…`
   },
 
   // Game phases
@@ -67,5 +66,38 @@ export const et = {
     newMatch: 'Uus partii',
     newGame: 'Uus mäng',
     matchWins: 'Partiid'
+  },
+
+  // Multiplayer lobby
+  lobby: {
+    single: 'Üksikmäng',
+    host: 'Loo võrgumäng',
+    join: 'Liitu mänguga',
+    enterCode: 'Sisesta ruumikood',
+    chooseCode: 'Ruumikood',
+    codePlaceholder: 'nt SASKU',
+    codeHint: 'Jäta tühjaks juhusliku koodi jaoks. Kood jäetakse meelde.',
+    yourName: 'Sinu nimi',
+    namePlaceholder: 'Nimi',
+    connect: 'Ühenda',
+    back: 'Tagasi',
+    menu: 'Menüü',
+    leaveNetwork: 'Lahku võrgumängust',
+    connected: 'Ühendatud',
+    roomCode: 'Ruumikood',
+    connecting: 'Ühendan serveriga...',
+    linking: 'Ühendan mängu loojaga...',
+    reconnecting: 'Taasühendan...',
+    connectionError: 'Ühendus ebaõnnestus',
+    notFound: 'Sellist ruumi ei leitud. Kontrolli koodi ja et looja telefon oleks lahti. Proovin uuesti...',
+    serverError: 'Serveriga ei saa ühendust. Proovin uuesti...',
+    p2pFailed: 'Otseühendus loojaga ebaõnnestus (võrk blokeerib). Proovin uuesti...',
+    hostAway: 'Mängu looja pole kättesaadav. Ootan...',
+    roomFull: 'Ruum on täis',
+    disconnected: 'Ühendus katkes',
+    seatPartner: 'Paariline',
+    seatOpponent: 'Vastane',
+    empty: 'AI',
+    hint: 'Loo võrgumäng ja jaga ruumikoodi kaasmängijatega. Esimene liituja on sinu paariline, järgmised vastasmängijad. Tühjad kohad mängib AI.'
   }
 };
