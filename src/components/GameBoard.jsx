@@ -32,6 +32,7 @@ export default function GameBoard({
   heldSeats = [],
   playerNames = [],
   status = null,
+  statusDetail = null,
   savedCode = '',
   onNewGame,
   onCreateGame,
@@ -759,7 +760,10 @@ export default function GameBoard({
         </div>
       </header>
       {connectionMessage() && (
-        <div className={`connection-toast ${status}`}>{connectionMessage()}</div>
+        <div className={`connection-toast ${status}`}>
+          {connectionMessage()}
+          {statusDetail && <div className="connection-detail">{statusDetail}</div>}
+        </div>
       )}
       {renderRoomBanner()}
       {renderGameEnd()}

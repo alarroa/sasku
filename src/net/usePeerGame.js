@@ -71,6 +71,12 @@ const NOT_FOUND_RETRY_MS = 5000;
 // Modes: 'single' | 'host' | 'client'. The app boots in 'single' (or resumes a
 // saved network session). In 'single'/'host' this peer owns the game state.
 
+function errorDetail(err) {
+  if (!err) return null;
+  const msg = typeof err.message === 'string' ? err.message.slice(0, 80) : '';
+  return [err.type, msg].filter(Boolean).join(': ') || null;
+}
+
 function safeGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
 function safeSet(key, value) { try { localStorage.setItem(key, value); } catch { /* ignore */ } }
 function safeRemove(key) { try { localStorage.removeItem(key); } catch { /* ignore */ } }
@@ -218,7 +224,13 @@ export function usePeerGame() {
   const [connectedSeats, setConnectedSeats] = useState([]); // seats with a live connection
   const [heldSeats, setHeldSeats] = useState([]);           // seats held during disconnect grace
   const [playerNames, setPlayerNames] = useState([null, null, null, null]);
-  const [status, setStatus] = useState(() => (readSession() ? 'connecting' : null));
+  const [status, setStatusRaw] = useState(() => (readSession() ? 'connecting' : null));
+  // Technical reason for the last failure, shown next to the message to aid debugging
+  const [statusDetail, setStatusDetail] = useState(null);
+  const setStatus = useCallback((next, detail = null) => {
+    setStatusRaw(next);
+    setStatusDetail(detail);
+  }, []);
   const [savedCode, setSavedCode] = useState(safeGet(ROOM_CODE_KEY) || '');
 
   const peerRef = useRef(null);
@@ -537,7 +549,7 @@ export function usePeerGame() {
       // The broker never answering would otherwise leave "Ühendan..." forever.
       const openTimer = setTimeout(() => {
         if (!isCurrent() || peer.open) return;
-        setStatus('servererror');
+        setStatus('servererror', `timeout ${SERVER_TIMEOUT_MS / 1000}s`);
         retryLater(code, RETRY_MS);
       }, SERVER_TIMEOUT_MS);
 
@@ -592,7 +604,7 @@ export function usePeerGame() {
         }
 
         // Network / server problems: keep trying with the same code.
-        setStatus(opened ? 'reconnecting' : 'servererror');
+        setStatus(opened ? 'reconnecting' : 'servererror', errorDetail(err));
         retryLater(lockedCode || code, RETRY_MS);
       });
 
@@ -605,7 +617,7 @@ export function usePeerGame() {
     };
 
     attempt(lockedCode || makeRoomCode());
-  }, [cleanupPeer, handleHostConnection, freeSeat, syncSeatStates, savedCode]);
+  }, [cleanupPeer, handleHostConnection, freeSeat, syncSeatStates, savedCode, setStatus]);
 
   // ---- Client --------------------------------------------------------------
 
@@ -631,13 +643,13 @@ export function usePeerGame() {
       // One retry per peer, whatever fails first. `status` (if given) is shown
       // until the retry starts, so the player sees *why* it is retrying.
       let retrying = false;
-      const scheduleRetry = (status, delay = RETRY_MS) => {
+      const scheduleRetry = (status, detail = null, delay = RETRY_MS) => {
         if (retrying || !isCurrent()) return;
         retrying = true;
         clearTimeout(openTimer);
         clearTimeout(linkTimer);
         if (clientReconnectRef.current) clearTimeout(clientReconnectRef.current);
-        setStatus(status || 'reconnecting');
+        setStatus(status || 'reconnecting', detail);
         clientReconnectRef.current = setTimeout(() => {
           clientReconnectRef.current = null;
           if (!isCurrent()) return;
@@ -647,7 +659,7 @@ export function usePeerGame() {
 
       // Stage 1: reach the PeerJS broker.
       const openTimer = setTimeout(() => {
-        if (!peer.open) scheduleRetry('servererror');
+        if (!peer.open) scheduleRetry('servererror', `timeout ${SERVER_TIMEOUT_MS / 1000}s`);
       }, SERVER_TIMEOUT_MS);
 
       peer.on('open', () => {
@@ -659,7 +671,7 @@ export function usePeerGame() {
         hostConnRef.current = conn;
 
         linkTimer = setTimeout(() => {
-          if (!conn.open) scheduleRetry('p2pfailed');
+          if (!conn.open) scheduleRetry('p2pfailed', `timeout ${LINK_TIMEOUT_MS / 1000}s`);
         }, LINK_TIMEOUT_MS);
 
         conn.on('open', () => {
@@ -692,7 +704,7 @@ export function usePeerGame() {
         conn.on('close', () => scheduleRetry());
         conn.on('error', (err) => {
           console.error('Connection error:', err && err.type, err);
-          scheduleRetry(conn.open || joinedOnce ? 'reconnecting' : 'p2pfailed');
+          scheduleRetry(conn.open || joinedOnce ? 'reconnecting' : 'p2pfailed', errorDetail(err));
         });
       });
 
@@ -702,9 +714,9 @@ export function usePeerGame() {
         if (type === 'peer-unavailable') {
           // The broker does not know this room (wrong code, or the host's
           // phone went to sleep). Say so instead of "Ühendan..." forever.
-          scheduleRetry(joinedOnce ? 'hostaway' : 'notfound', NOT_FOUND_RETRY_MS);
+          scheduleRetry(joinedOnce ? 'hostaway' : 'notfound', null, NOT_FOUND_RETRY_MS);
         } else {
-          scheduleRetry(peer.open ? 'reconnecting' : 'servererror');
+          scheduleRetry(peer.open ? 'reconnecting' : 'servererror', errorDetail(err));
         }
       });
 
@@ -715,7 +727,7 @@ export function usePeerGame() {
     };
 
     openConnection();
-  }, [cleanupPeer, savedCode]);
+  }, [cleanupPeer, savedCode, setStatus]);
 
   // ---- Menu / lifecycle ----------------------------------------------------
 
@@ -733,7 +745,7 @@ export function usePeerGame() {
     setRoomCode(null);
     setStatus(null);
     setGameState(loadSavedState(STORAGE_KEY) || createInitialState());
-  }, [cleanupPeer]);
+  }, [cleanupPeer, setStatus]);
 
   const resetGame = useCallback(() => {
     if (!isHost) return;
@@ -788,6 +800,7 @@ export function usePeerGame() {
     heldSeats,
     playerNames,
     status,
+    statusDetail,
     savedCode,
     dispatch,
     startSingle,
